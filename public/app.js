@@ -22,7 +22,7 @@ async function checkHealth() {
     const response = await fetch("/api/health");
     const data = await response.json();
     statusText.textContent = data.ok && data.database === "connected"
-      ? "WORKER + D1 CONNECTED"
+      ? (data.ai === "available" ? "JARVIS ONLINE • AI + D1" : "ONLINE • AI NEEDS SETUP")
       : "DATABASE NEEDS SETUP";
   } catch {
     statusText.textContent = "NOT DEPLOYED";
