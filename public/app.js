@@ -42,11 +42,46 @@ function fillVoices() {
   if (!("speechSynthesis" in window)) return;
   const rank = (v) => (male.test(v.name) ? 0 : 4) + (v.lang === "en-GB" ? 0 : 2) + (/Natural/i.test(v.name) ? 0 : 1);
   const list = speechSynthesis.getVoices().filter((v) => v.lang.startsWith("en")).sort((a, b) => rank(a) - rank(b));
-  $("voice").replaceChildren(...list.map((v) => new Option(v.name, v.name)));
-  if (list.some((v) => v.name === store.get("jarvisVoice"))) $("voice").value = store.get("jarvisVoice");
+  $("voice").replaceChildren(new Option("JARVIS cloud voice (British)", "cloud"), ...list.map((v) => new Option(v.name, v.name)));
+  if (list.some((v) => v.name === store.get("jarvisVoice2"))) $("voice").value = store.get("jarvisVoice2");
 }
-function say(text) {
-  if (!("speechSynthesis" in window)) return;
+let player = null, turn = 0;
+function hush() {
+  turn++;
+  if (player) player.pause();
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  talking = false;
+}
+function done() { talking = false; setTimeout(hear, 300); }
+
+// Cloud voice first; the browser voice is the backup
+async function say(text) {
+  hush();
+  if ($("voice").value !== "cloud") return browserSay(text);
+  const mine = turn;
+  talking = true;
+  if (running) recognition.abort();
+  try {
+    const response = await fetch("/api/speak", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-jarvis-key": $("key").value.trim() },
+      body: JSON.stringify({ text }),
+    });
+    if (!response.ok) throw new Error("no cloud voice");
+    const sound = await response.blob();
+    if (mine !== turn) return;
+    player = new Audio(URL.createObjectURL(sound));
+    player.onended = player.onerror = done;
+    await player.play();
+  } catch {
+    if (mine !== turn) return;
+    hint.textContent = "Cloud voice unavailable, using the backup voice.";
+    browserSay(text);
+  }
+}
+
+function browserSay(text) {
+  if (!("speechSynthesis" in window)) { done(); return; }
   speechSynthesis.cancel();
   talking = true;
   if (running) recognition.abort(); // so JARVIS doesn't hear himself
@@ -100,6 +135,7 @@ function hear() {
 function stopListening(note) {
   listening = false; once = false; awakeUntil = 0;
   if (running) recognition.abort();
+  hush();
   $("listen").textContent = "Start “Hey JARVIS”";
   hint.textContent = note || "Microphone off.";
 }
@@ -146,7 +182,7 @@ $("forget").addEventListener("click", () => {
   $("key").value = "";
 });
 $("key").value = store.get("jarvisKey");
-$("voice").addEventListener("change", () => { store.set("jarvisVoice", $("voice").value); say("Good day. JARVIS at your service."); });
+$("voice").addEventListener("change", () => { store.set("jarvisVoice2", $("voice").value); say("Good day. JARVIS at your service."); });
 if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = fillVoices;
 fillVoices();
 checkHealth();

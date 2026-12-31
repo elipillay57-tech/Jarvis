@@ -11,7 +11,7 @@ const id = () => crypto.randomUUID();
 const MODEL = "@cf/google/gemma-4-26b-a4b-it";
 
 const SYSTEM_PROMPT = `You are JARVIS, a helpful, calm, adaptive personal assistant.
-Be clear, practical, and concise. Explain technical tasks in beginner-friendly steps.
+Be clear, practical, and concise. Usually answer in one to three short sentences unless asked for detail. Your replies are read aloud, so avoid lists and symbols. Explain technical tasks in beginner-friendly steps.
 Be honest about uncertainty and never claim to have performed actions you did not perform.
 Protect the user's privacy. Do not ask for passwords, API keys, or private account credentials.
 The user may be a teenager: keep advice age-appropriate and prioritize safety.
@@ -55,6 +55,20 @@ export default {
           ai: env.AI ? "available" : "not_configured",
           detail: "D1 binding or database setup needs attention.",
         }, 503);
+      }
+    }
+
+    if (url.pathname === "/api/speak" && request.method === "POST") {
+      try {
+        const body = await request.json();
+        const text = String(body.text || "").trim().slice(0, 600);
+        if (!text) return json({ error: "Text is required." }, 400);
+        const audio = await env.AI.run("@cf/deepgram/aura-1",
+          { text, speaker: "helios", encoding: "mp3" }, { returnRawResponse: true });
+        if (!audio.ok) return json({ error: "Voice unavailable." }, 503);
+        return new Response(audio.body, { headers: { "content-type": "audio/mpeg", "cache-control": "no-store" } });
+      } catch {
+        return json({ error: "Voice unavailable." }, 503);
       }
     }
 
