@@ -3,6 +3,7 @@ const input = document.querySelector("#message");
 const messages = document.querySelector("#messages");
 const statusText = document.querySelector("#status");
 const hint = document.querySelector("#hint");
+let conversationId = null;
 
 function addMessage(role, text) {
   const item = document.createElement("div");
@@ -20,7 +21,9 @@ async function checkHealth() {
   try {
     const response = await fetch("/api/health");
     const data = await response.json();
-    statusText.textContent = data.ok ? "WORKER CONNECTED" : "OFFLINE";
+    statusText.textContent = data.ok && data.database === "connected"
+      ? "WORKER + D1 CONNECTED"
+      : "DATABASE NEEDS SETUP";
   } catch {
     statusText.textContent = "NOT DEPLOYED";
   }
@@ -36,22 +39,25 @@ form.addEventListener("submit", async (event) => {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, conversationId }),
     });
     const data = await response.json();
-    addMessage("assistant", data.reply || data.error || "I couldn't process that request.");
+    if (!response.ok) throw new Error(data.error || "Request failed");
+    conversationId = data.conversationId || conversationId;
+    addMessage("assistant", data.reply || "I couldn't process that request.");
     if ("speechSynthesis" in window && data.reply) {
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(new SpeechSynthesisUtterance(data.reply));
     }
-  } catch {
-    addMessage("assistant", "I can't reach the JARVIS server right now.");
+  } catch (error) {
+    addMessage("assistant", error.message || "I can't reach the JARVIS server right now.");
   }
 });
 
 document.querySelector("#clear").addEventListener("click", () => {
+  conversationId = null;
   messages.replaceChildren();
-  addMessage("assistant", "Conversation cleared. Ready when you are.");
+  addMessage("assistant", "New conversation started. Ready when you are.");
 });
 
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
