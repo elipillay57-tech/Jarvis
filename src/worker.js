@@ -30,9 +30,16 @@ export default {
 
     if (request.method === "OPTIONS") return new Response(null, { status: 204 });
 
+    // The lock: everything private needs the password (JARVIS_KEY secret)
+    if (url.pathname.startsWith("/api/") && url.pathname !== "/api/health") {
+      if (!env.JARVIS_KEY || request.headers.get("x-jarvis-key") !== env.JARVIS_KEY) {
+        return json({ error: "Wrong or missing password." }, 401);
+      }
+    }
+
     if (url.pathname === "/api/health" && request.method === "GET") {
       try {
-        await env.DB.prepare("SELECT 1").first();
+        await env.DB.prepare("SELECT (SELECT COUNT(*) FROM conversations) + (SELECT COUNT(*) FROM memories)").first();
         return json({
           ok: true,
           assistant: "JARVIS",
@@ -64,25 +71,31 @@ export default {
           ? body.conversationId
           : id();
 
+      if (/^remember[:,]/i.test(message)) {
+        const fact = message.slice(9).trim();
+        if (!fact) return json({ error: "Nothing to remember." }, 400);
+        try {
+          await env.DB.prepare("INSERT INTO memories (content, category) VALUES (?, 'general')")
+            .bind(fact).run();
+        } catch {
+          return json({ error: "Could not save memory. Check the D1 schema." }, 503);
+        }
+        return json({ reply: "Saved to memory.", conversationId });
+      }
+
       if (!env.AI) {
         return json({ error: "The AI binding is not enabled for this Worker yet." }, 503);
       }
 
       try {
-        const existing = await env.DB.prepare("SELECT id FROM conversations WHERE id = ?")
-          .bind(conversationId).first();
+        const addTurn = (role, content) => env.DB.prepare(
+          "INSERT INTO conversations (session_id, role, content) VALUES (?, ?, ?)"
+        ).bind(conversationId, role, content).run();
 
-        if (!existing) {
-          await env.DB.prepare("INSERT INTO conversations (id, title) VALUES (?, ?)")
-            .bind(conversationId, message.slice(0, 60)).run();
-        }
-
-        await env.DB.prepare(
-          "INSERT INTO messages (id, conversation_id, role, content) VALUES (?, ?, 'user', ?)"
-        ).bind(id(), conversationId, message).run();
+        await addTurn("user", message);
 
         const history = await env.DB.prepare(
-          "SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 12"
+          "SELECT role, content FROM conversations WHERE session_id = ? ORDER BY id DESC LIMIT 12"
         ).bind(conversationId).all();
 
         const recentMessages = (history.results || [])
@@ -90,14 +103,20 @@ export default {
           .filter((item) => item.role === "user" || item.role === "assistant")
           .map((item) => ({ role: item.role, content: item.content }));
 
+        const saved = await env.DB.prepare(
+          "SELECT content FROM memories ORDER BY created_at DESC LIMIT 20"
+        ).all();
+        const facts = (saved.results || []).map((m) => "- " + m.content).join("\n");
+
         let reply;
         try {
           const result = await env.AI.run(MODEL, {
             messages: [
-              { role: "system", content: SYSTEM_PROMPT },
+              { role: "system", content: SYSTEM_PROMPT + "\nThings the user asked you to remember:\n" + (facts || "- Nothing yet") },
               ...recentMessages,
             ],
             max_tokens: 512,
+            chat_template_kwargs: { enable_thinking: false },
             temperature: 0.6,
           });
           reply = extractAnswer(result);
@@ -110,13 +129,7 @@ export default {
           }, 503);
         }
 
-        await env.DB.prepare(
-          "INSERT INTO messages (id, conversation_id, role, content) VALUES (?, ?, 'assistant', ?)"
-        ).bind(id(), conversationId, reply).run();
-
-        await env.DB.prepare(
-          "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?"
-        ).bind(conversationId).run();
+        await addTurn("assistant", reply);
 
         return json({
           assistant: "JARVIS",
@@ -136,7 +149,7 @@ export default {
     if (url.pathname === "/api/conversations" && request.method === "GET") {
       try {
         const result = await env.DB.prepare(
-          "SELECT id, title, created_at, updated_at FROM conversations ORDER BY updated_at DESC LIMIT 50"
+          "SELECT session_id AS id, MIN(created_at) AS created_at, MAX(created_at) AS updated_at FROM conversations GROUP BY session_id ORDER BY MAX(id) DESC LIMIT 50"
         ).all();
         return json({ conversations: result.results || [] });
       } catch {
@@ -165,11 +178,10 @@ export default {
       if (!content) return json({ error: "Memory content is required." }, 400);
 
       try {
-        const memoryId = id();
-        await env.DB.prepare(
-          "INSERT INTO memories (id, content, category) VALUES (?, ?, ?)"
-        ).bind(memoryId, content, category || "general").run();
-        return json({ saved: true, id: memoryId });
+        const added = await env.DB.prepare(
+          "INSERT INTO memories (content, category) VALUES (?, ?)"
+        ).bind(content, category || "general").run();
+        return json({ saved: true, id: added.meta?.last_row_id });
       } catch {
         return json({ error: "Could not save memory. Check the D1 schema." }, 503);
       }

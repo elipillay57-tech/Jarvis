@@ -29,53 +29,124 @@ async function checkHealth() {
   }
 }
 
-form.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const message = input.value.trim();
-  if (!message) return;
+const $ = (name) => document.getElementById(name);
+const store = {
+  get(k) { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+let listening = false, talking = false, running = false, busy = false, awakeUntil = 0, spoken = [];
+
+// Voice out: favour British male voices
+const male = /\b(Ryan|Thomas|George|Guy|Andrew|Brian|Christopher|Eric|William|Liam|David|Mark)\b|UK English Male/i;
+function fillVoices() {
+  if (!("speechSynthesis" in window)) return;
+  const rank = (v) => (male.test(v.name) ? 0 : 4) + (v.lang === "en-GB" ? 0 : 2) + (/Natural/i.test(v.name) ? 0 : 1);
+  const list = speechSynthesis.getVoices().filter((v) => v.lang.startsWith("en")).sort((a, b) => rank(a) - rank(b));
+  $("voice").replaceChildren(...list.map((v) => new Option(v.name, v.name)));
+  if (list.some((v) => v.name === store.get("jarvisVoice"))) $("voice").value = store.get("jarvisVoice");
+}
+function say(text) {
+  if (!("speechSynthesis" in window)) return;
+  speechSynthesis.cancel();
+  talking = true;
+  if (running) recognition.abort(); // so JARVIS doesn't hear himself
+  const parts = text.match(/[^.!?\n]+[.!?]*/g) || [text];
+  let left = parts.length;
+  spoken = parts.map((part) => {
+    const u = new SpeechSynthesisUtterance(part);
+    const v = speechSynthesis.getVoices().find((x) => x.name === $("voice").value);
+    if (v) { u.voice = v; u.lang = v.lang; }
+    u.pitch = 0.9;
+    u.onend = u.onerror = () => { if (--left === 0) { talking = false; setTimeout(hear, 300); } };
+    speechSynthesis.speak(u);
+    return u;
+  });
+}
+
+async function send(message) {
+  if (!message || busy) return;
+  const key = $("key").value.trim();
+  if (!key) { addMessage("assistant", "Type your password in the password box first."); return; }
+  busy = true;
   addMessage("user", message);
   input.value = "";
   try {
     const response = await fetch("/api/chat", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-jarvis-key": key },
       body: JSON.stringify({ message, conversationId }),
     });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Request failed");
+    if (!response.ok) throw new Error([data.error, data.detail].filter(Boolean).join(" "));
+    store.set("jarvisKey", key);
     conversationId = data.conversationId || conversationId;
-    addMessage("assistant", data.reply || "I couldn't process that request.");
-    if ("speechSynthesis" in window && data.reply) {
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(new SpeechSynthesisUtterance(data.reply));
-    }
+    addMessage("assistant", data.reply);
+    say(data.reply);
   } catch (error) {
     addMessage("assistant", error.message || "I can't reach the JARVIS server right now.");
   }
-});
+  busy = false;
+  hear();
+}
 
-document.querySelector("#clear").addEventListener("click", () => {
+// Voice in: the microphone button and "Hey JARVIS"
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const recognition = SpeechRecognition ? new SpeechRecognition() : null;
+let once = false;
+function hear() {
+  if (!recognition || (!listening && !once) || talking || busy || running) return;
+  try { recognition.start(); running = true; } catch {}
+}
+function stopListening(note) {
+  listening = false; once = false; awakeUntil = 0;
+  if (running) recognition.abort();
+  $("listen").textContent = "Start “Hey JARVIS”";
+  hint.textContent = note || "Microphone off.";
+}
+if (recognition) {
+  recognition.lang = "en-ZA";
+  recognition.continuous = true;
+  recognition.onresult = (event) => {
+    const heard = event.results[event.results.length - 1][0].transcript.trim();
+    hint.textContent = "Heard: " + heard;
+    if (once) { once = false; recognition.stop(); send(heard); return; }
+    const wake = heard.match(/\b(hey|hay|hi)[\s,]+(jarvis|jervis|travis)\b[\s,.!?]*/i);
+    if (wake) {
+      const rest = heard.slice(wake.index + wake[0].length);
+      if (rest) send(rest);
+      else { awakeUntil = Date.now() + 10000; say("Yes, sir?"); }
+    } else if (Date.now() < awakeUntil) { awakeUntil = 0; send(heard); }
+  };
+  recognition.onerror = (event) => {
+    if (event.error !== "no-speech" && event.error !== "aborted") stopListening("Microphone problem: " + event.error);
+  };
+  recognition.onend = () => { running = false; setTimeout(hear, 300); };
+  $("mic").addEventListener("click", () => { once = true; hint.textContent = "Listening..."; hear(); });
+  $("listen").addEventListener("click", () => {
+    if (listening) { stopListening(); return; }
+    listening = true;
+    $("listen").textContent = "Stop listening";
+    hint.textContent = "Listening for “Hey JARVIS”";
+    hear();
+  });
+} else {
+  $("mic").disabled = true;
+  $("listen").disabled = true;
+  hint.textContent = "This browser can't listen. Try Edge or Chrome.";
+}
+
+form.addEventListener("submit", (event) => { event.preventDefault(); send(input.value.trim()); });
+$("clear").addEventListener("click", () => {
   conversationId = null;
   messages.replaceChildren();
   addMessage("assistant", "New conversation started. Ready when you are.");
 });
-
-const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-const mic = document.querySelector("#mic");
-if (SpeechRecognition) {
-  const recognition = new SpeechRecognition();
-  recognition.lang = "en-ZA";
-  recognition.interimResults = false;
-  recognition.onstart = () => { hint.textContent = "Listening..."; };
-  recognition.onend = () => { hint.textContent = "Type a message or use the microphone."; };
-  recognition.onresult = (event) => {
-    input.value = event.results[0][0].transcript;
-    form.requestSubmit();
-  };
-  recognition.onerror = () => { hint.textContent = "Microphone unavailable. Check browser permission."; };
-  mic.addEventListener("click", () => recognition.start());
-} else {
-  mic.disabled = true;
-  mic.title = "Speech recognition is not supported in this browser.";
-}
+$("forget").addEventListener("click", () => {
+  try { localStorage.removeItem("jarvisKey"); } catch {}
+  $("key").value = "";
+});
+$("key").value = store.get("jarvisKey");
+$("voice").addEventListener("change", () => { store.set("jarvisVoice", $("voice").value); say("Good day. JARVIS at your service."); });
+if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = fillVoices;
+fillVoices();
 checkHealth();
