@@ -9,4 +9,4 @@ binding = "ASSETS"
 [[d1_databases]]
 binding = "DB"
 database_name = "jarvis-db"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "706c7719-760e-4044-9234-fd88e15aea09"
